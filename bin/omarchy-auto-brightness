@@ -1,0 +1,329 @@
+#!/usr/bin/env bash
+# Auto Brightness CLI for io.github.brukb.auto-brightness
+set -euo pipefail
+
+SCRIPT_SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+PLUGIN_DIR="$(cd "$(dirname "$SCRIPT_SELF")/.." && pwd)"
+PLUGIN_ID="io.github.brukb.auto-brightness"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/auto-brightness"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/auto-brightness"
+BIN_DIR="${HOME}/.local/bin"
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+CLI_NAME="omarchy-auto-brightness"
+HYPR_BINDINGS="${HOME}/.config/hypr/auto-brightness.bindings.lua"
+HYPR_MAIN="${HOME}/.config/hypr/bindings.lua"
+MARKER_BEGIN="-- BEGIN io.github.brukb.auto-brightness"
+MARKER_END="-- END io.github.brukb.auto-brightness"
+ALS_UNIT="${UNIT_DIR}/hypr-brightness-als.service"
+DDC_UNIT="${UNIT_DIR}/hypr-brightness-ddc.service"
+DISABLE_SENTINEL="${XDG_RUNTIME_DIR:-/tmp}/hypr_brightness_als_disabled"
+MANUAL_STAMP="${XDG_RUNTIME_DIR:-/tmp}/hypr_brightness_als_manual_until"
+
+log() { echo "auto-brightness: $*" >&2; }
+fail() { log "$*"; exit 1; }
+
+export BRIGHTNESS_CONFIG_DIR="$CONFIG_DIR"
+
+ensure_config() {
+  mkdir -p "$CONFIG_DIR"
+  [[ -f "$CONFIG_DIR/auto-brightness-overrides.json" ]] || echo '{}' >"$CONFIG_DIR/auto-brightness-overrides.json"
+  if [[ ! -f "$CONFIG_DIR/auto-brightness.conf" ]]; then
+    cp "$PLUGIN_DIR/conf/auto-brightness.conf.default" "$CONFIG_DIR/auto-brightness.conf"
+  fi
+  if [[ ! -f "$CONFIG_DIR/brightness-ddc.conf" ]]; then
+    cp "$PLUGIN_DIR/conf/brightness-ddc.conf.default" "$CONFIG_DIR/brightness-ddc.conf"
+  fi
+}
+
+backend_from_conf() {
+  local backend
+  # shellcheck disable=SC1090
+  [[ -f "$CONFIG_DIR/auto-brightness.conf" ]] && source "$CONFIG_DIR/auto-brightness.conf"
+  backend="${BRIGHTNESS_BACKEND:-omarchy}"
+  backend="${backend,,}"
+  case "$backend" in
+    custom | ours | ddc) echo custom ;;
+    auto)
+      if [[ -S "${XDG_RUNTIME_DIR:-/tmp}/hypr-brightness.sock" ]] && systemctl --user is-active --quiet hypr-brightness-ddc.service 2>/dev/null; then
+        echo custom
+      else
+        echo omarchy
+      fi
+      ;;
+    *) echo omarchy ;;
+  esac
+}
+
+write_als_unit() {
+  cat >"$ALS_UNIT" <<EOF
+[Unit]
+Description=Hyprland ambient light auto brightness
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+Environment=BRIGHTNESS_CONFIG_DIR=%h/.config/omarchy/auto-brightness
+ExecStart=%h/.config/omarchy/plugins/${PLUGIN_ID}/bin/brightness-als-daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
+EOF
+}
+
+write_ddc_unit() {
+  cat >"$DDC_UNIT" <<EOF
+[Unit]
+Description=Hyprland external monitor brightness DDC daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+Environment=BRIGHTNESS_CONFIG_DIR=%h/.config/omarchy/auto-brightness
+ExecStart=%h/.config/omarchy/plugins/${PLUGIN_ID}/bin/brightness-ddc-daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
+EOF
+}
+
+install_hypr_bindings() {
+  cp "$PLUGIN_DIR/hypr/bindings.lua.tpl" "$HYPR_BINDINGS"
+  if [[ ! -f "$HYPR_MAIN" ]]; then
+    fail "missing $HYPR_MAIN"
+  fi
+  if grep -q --fixed-strings "$MARKER_BEGIN" "$HYPR_MAIN"; then
+    return 0
+  fi
+  {
+    echo ""
+    echo "$MARKER_BEGIN"
+    echo 'dofile(os.getenv("HOME") .. "/.config/hypr/auto-brightness.bindings.lua")'
+    echo "$MARKER_END"
+  } >>"$HYPR_MAIN"
+}
+
+uninstall_hypr_bindings() {
+  rm -f "$HYPR_BINDINGS"
+  [[ -f "$HYPR_MAIN" ]] || return 0
+  awk -v begin="$MARKER_BEGIN" -v end="$MARKER_END" '
+    $0 == begin { skip=1; next }
+    $0 == end { skip=0; next }
+  skip==0 { print }
+  ' "$HYPR_MAIN" >"${HYPR_MAIN}.tmp" && mv "${HYPR_MAIN}.tmp" "$HYPR_MAIN"
+}
+
+read_lux() {
+  local device scale raw
+  # shellcheck disable=SC1090
+  [[ -f "$CONFIG_DIR/auto-brightness.conf" ]] && source "$CONFIG_DIR/auto-brightness.conf"
+  device="${ALS_DEVICE:-/sys/bus/iio/devices/iio:device0/in_illuminance_raw}"
+  scale="${ALS_SCALE:-0.001}"
+  [[ -r "$device" ]] || return 1
+  raw=$(<"$device")
+  awk -v r="$raw" -v s="$scale" 'BEGIN { printf "%.3f", r * s }'
+}
+
+internal_monitor_name() {
+  hyprctl monitors -j 2>/dev/null | jq -r '
+    .[] | select(.disabled == false and (.name | test("^(eDP|LVDS|DSI)-"))) | .name
+  ' | head -n 1
+}
+
+manual_pause_seconds() {
+  local until now
+  [[ -f "$MANUAL_STAMP" ]] || { echo 0; return 0; }
+  until=$(<"$MANUAL_STAMP")
+  now=$(date +%s)
+  if ((now < until)); then
+    echo $((until - now))
+  else
+    echo 0
+  fi
+}
+
+cmd_install() {
+  local enable_ddc=1
+  while (( $# > 0 )); do
+    case "$1" in
+    --als-only) enable_ddc=0 ;;
+    *) fail "unknown install option: $1" ;;
+    esac
+    shift
+  done
+
+  mkdir -p "$BIN_DIR" "$UNIT_DIR" "$STATE_DIR"
+  ensure_config
+  chmod +x "$PLUGIN_DIR"/bin/*
+  ln -sf "$PLUGIN_DIR/bin/$CLI_NAME" "$BIN_DIR/$CLI_NAME"
+  write_als_unit
+  ((enable_ddc)) && write_ddc_unit
+  install_hypr_bindings
+  systemctl --user daemon-reload
+  systemctl --user enable --now hypr-brightness-als.service
+  if ((enable_ddc)); then
+    systemctl --user enable --now hypr-brightness-ddc.service
+  fi
+  if command -v hyprctl >/dev/null 2>&1; then
+    hyprctl reload >/dev/null 2>&1 || true
+  fi
+  log "installed"
+}
+
+cmd_uninstall() {
+  local purge=0 remove_plugin=0
+  while (( $# > 0 )); do
+    case "$1" in
+    --purge) purge=1 ;;
+    --remove-plugin) remove_plugin=1 ;;
+    *) fail "unknown uninstall option: $1" ;;
+    esac
+    shift
+  done
+
+  systemctl --user disable --now hypr-brightness-als.service 2>/dev/null || true
+  systemctl --user disable --now hypr-brightness-ddc.service 2>/dev/null || true
+  rm -f "$ALS_UNIT" "$DDC_UNIT"
+  rm -f "$BIN_DIR/$CLI_NAME"
+  rm -f "$DISABLE_SENTINEL" "$MANUAL_STAMP"
+  rm -f "${XDG_RUNTIME_DIR:-/tmp}/hypr_brightness_als_last_lux" \
+    "${XDG_RUNTIME_DIR:-/tmp}/hypr_brightness_als_last_pct" \
+    "${XDG_RUNTIME_DIR:-/tmp}/hypr_brightness_als_last_edp"
+  uninstall_hypr_bindings
+  systemctl --user daemon-reload
+  if command -v hyprctl >/dev/null 2>&1; then
+    hyprctl reload >/dev/null 2>&1 || true
+  fi
+  if ((purge)); then
+    rm -rf "$CONFIG_DIR" "$STATE_DIR"
+    log "removed config and state"
+  fi
+  if ((remove_plugin)); then
+    command -v omarchy >/dev/null 2>&1 || fail "omarchy not found"
+    omarchy plugin remove "$PLUGIN_ID" --yes
+  fi
+  log "uninstalled"
+}
+
+cmd_toggle() {
+  exec "$PLUGIN_DIR/bin/brightness-als-toggle.sh"
+}
+
+cmd_restart() {
+  local target="${1:-all}"
+  case "$target" in
+  als) systemctl --user restart hypr-brightness-als.service ;;
+  ddc) systemctl --user restart hypr-brightness-ddc.service ;;
+  all)
+    systemctl --user restart hypr-brightness-als.service
+    systemctl --user restart hypr-brightness-ddc.service 2>/dev/null || true
+    ;;
+  *) fail "usage: restart [als|ddc|all]" ;;
+  esac
+}
+
+cmd_status() {
+  local json=0
+  [[ "${1:-}" == "--json" ]] && json=1
+  ensure_config
+
+  local enabled lux target_pct internal_pct pause als_active ddc_active
+  enabled=true
+  [[ -f "$DISABLE_SENTINEL" ]] && enabled=false
+  lux=$(read_lux 2>/dev/null || echo "")
+  pause=$(manual_pause_seconds)
+  als_active=false
+  ddc_active=false
+  systemctl --user is-active --quiet hypr-brightness-als.service 2>/dev/null && als_active=true
+  systemctl --user is-active --quiet hypr-brightness-ddc.service 2>/dev/null && ddc_active=true
+
+  target_pct=""
+  internal_pct=""
+  if [[ -n "$lux" && -f "$CONFIG_DIR/auto-brightness.conf" ]]; then
+    # shellcheck disable=SC1090
+    source "$CONFIG_DIR/auto-brightness.conf"
+    target_pct=$(awk -v lux="$lux" -v curve="${LUX_TO_BRIGHTNESS:-0:5 3:20 10:40 50:60 150:80 500:100}" 'BEGIN {
+      n = split(curve, pts, /[[:space:]]+/)
+      if (n < 1) { print 50; exit }
+      for (i = 1; i <= n; i++) { split(pts[i], kv, ":"); x[i]=kv[1]+0; y[i]=kv[2]+0 }
+      if (lux <= x[1]) { print int(y[1]+0.5); exit }
+      if (lux >= x[n]) { print int(y[n]+0.5); exit }
+      for (i = 1; i < n; i++) {
+        if (lux >= x[i] && lux <= x[i+1]) {
+          if (x[i+1]==x[i]) { print int(y[i]+0.5); exit }
+          t=(lux-x[i])/(x[i+1]-x[i]); print int(y[i]+t*(y[i+1]-y[i])+0.5); exit
+        }
+      }
+      print int(y[n]+0.5)
+    }')
+  fi
+
+  local name
+  name=$(internal_monitor_name)
+  if [[ -n "$name" ]]; then
+    internal_pct=$(omarchy-brightness-display --monitor "$name" 2>/dev/null || echo "")
+  fi
+
+  if ((json)); then
+    jq -n \
+      --argjson enabled "$([[ "$enabled" == true ]] && echo true || echo false)" \
+      --arg lux "${lux:-}" \
+      --arg targetPercent "${target_pct:-}" \
+      --arg internalBrightness "${internal_pct:-}" \
+      --argjson manualPauseSeconds "${pause:-0}" \
+      --argjson alsServiceActive "$([[ "$als_active" == true ]] && echo true || echo false)" \
+      --argjson ddcServiceActive "$([[ "$ddc_active" == true ]] && echo true || echo false)" \
+      '{
+        enabled: $enabled,
+        lux: (if $lux == "" then null else ($lux | tonumber) end),
+        targetPercent: (if $targetPercent == "" then null else ($targetPercent | tonumber) end),
+        internalBrightness: (if $internalBrightness == "" then null else ($internalBrightness | tonumber) end),
+        manualPauseSeconds: $manualPauseSeconds,
+        alsServiceActive: $alsServiceActive,
+        ddcServiceActive: $ddcServiceActive
+      }'
+    return 0
+  fi
+
+  echo "enabled: $enabled"
+  echo "lux: ${lux:-n/a}"
+  echo "target: ${target_pct:-n/a}%"
+  echo "internal: ${internal_pct:-n/a}%"
+  echo "manual pause: ${pause}s"
+  echo "als service: $als_active"
+  echo "ddc service: $ddc_active"
+}
+
+usage() {
+  cat <<EOF
+Usage: $CLI_NAME <command> [args]
+
+Commands:
+  install [--als-only]       Set up config, systemd units, and keybinds
+  uninstall [--purge] [--remove-plugin]
+  status [--json]
+  toggle                     Enable/disable ALS auto brightness
+  restart [als|ddc|all]
+EOF
+}
+
+main() {
+  local cmd="${1:-}"
+  shift || true
+  case "$cmd" in
+  install) cmd_install "$@" ;;
+  uninstall) cmd_uninstall "$@" ;;
+  status) cmd_status "$@" ;;
+  toggle) cmd_toggle ;;
+  restart) cmd_restart "${1:-all}" ;;
+  "" | -h | --help) usage ;;
+  *) fail "unknown command: $cmd" ;;
+  esac
+}
+
+main "$@"

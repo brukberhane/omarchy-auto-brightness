@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+
+# In-process brightness daemon — one bash process handles all socket commands.
+# socat only forwards lines into a fifo; brightness logic stays in this process.
+
+SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
+SOCKET="${XDG_RUNTIME_DIR:-/tmp}/hypr-brightness.sock"
+CMD_FIFO="${XDG_RUNTIME_DIR:-/tmp}/hypr-brightness.cmd"
+
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/brightness-ddc-core.sh"
+
+cleanup() {
+  rm -f "$SOCKET" "$CMD_FIFO"
+  exit 0
+}
+
+trap cleanup INT TERM
+
+brightness_ddc_load_config
+BRIGHTNESS_DDC_DAEMON_STARTED=1
+mkdir -p "$BRIGHTNESS_DDC_CACHE_DIR"
+
+for file in "$BRIGHTNESS_DDC_CACHE_DIR"/current_*; do
+  [[ -f "$file" ]] || continue
+  brightness_ddc_load_file_cache "${file##*/current_}"
+done
+
+rm -f "$SOCKET" "$CMD_FIFO"
+mkfifo -m 600 "$CMD_FIFO"
+
+# Lightweight relay: forked socat children only forward one line to the fifo.
+socat UNIX-LISTEN:"$SOCKET",reuseaddr,fork EXEC:"$SCRIPT_DIR/brightness-ddc-relay" &
+
+# Sync configured monitors without blocking socket availability.
+brightness_ddc_sync_all_configured &
+
+while read -r cmd <"$CMD_FIFO"; do
+  [[ -z "$cmd" ]] && continue
+
+  # Optional ALS prefix: "als set-all 40" skips manual override learning
+  BRIGHTNESS_DDC_FROM_ALS=0
+  if [[ "$cmd" == als\ * ]]; then
+    BRIGHTNESS_DDC_FROM_ALS=1
+    cmd="${cmd#als }"
+  fi
+  export BRIGHTNESS_DDC_FROM_ALS
+
+  case "$cmd" in
+    raise|lower|raise-precise|lower-precise|max|min)
+      brightness_ddc_adjust "$cmd"
+      ;;
+    sync)
+      brightness_ddc_sync_focused
+      ;;
+    set\ *)
+      brightness_ddc_set_focused "${cmd#set }"
+      ;;
+    set-all\ *\ auto)
+      local_pct="${cmd#set-all }"
+      local_pct="${local_pct% auto}"
+      brightness_ddc_set_all "$local_pct" auto
+      ;;
+    set-all\ *)
+      brightness_ddc_set_all "${cmd#set-all }"
+      ;;
+  esac
+done

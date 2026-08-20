@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+
+ACTION="$1"
+ARG2="${2:-}"
+ARG3="${3:-}"
+SOCKET="${XDG_RUNTIME_DIR:-/tmp}/hypr-brightness.sock"
+
+usage() {
+  echo "Usage: $0 raise|lower|raise-precise|lower-precise|max|min|sync|set <0-100>|set-all <0-100> [auto]" >&2
+  exit 1
+}
+
+case "$ACTION" in
+  raise|lower|raise-precise|lower-precise|max|min|sync)
+    MSG="$ACTION"
+    ;;
+  set)
+    [[ -n "$ARG2" && "$ARG2" =~ ^[0-9]+$ ]] || usage
+    MSG="set $ARG2"
+    ;;
+  set-all)
+    [[ -n "$ARG2" && "$ARG2" =~ ^[0-9]+$ ]] || usage
+    if [[ "$ARG3" == "auto" ]]; then
+      MSG="set-all $ARG2 auto"
+    else
+      MSG="set-all $ARG2"
+    fi
+    ;;
+  *)
+    usage
+    ;;
+esac
+
+if [[ ! -S "$SOCKET" ]]; then
+  echo "brightness-ddc daemon not running" >&2
+  exit 1
+fi
+
+printf '%s\n' "$MSG" | socat - UNIX-CONNECT:"$SOCKET"

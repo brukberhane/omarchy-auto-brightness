@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+chmod +x "$PLUGIN_DIR/bin"/*
+exec "$PLUGIN_DIR/bin/omarchy-auto-brightness" install "$@"

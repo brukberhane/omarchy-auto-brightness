@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+
+# socat EXEC target — reads one command line and forwards it to the daemon fifo.
+
+CMD_FIFO="${XDG_RUNTIME_DIR:-/tmp}/hypr-brightness.cmd"
+
+read -r cmd
+[[ -n "$cmd" ]] && printf '%s\n' "$cmd" >>"$CMD_FIFO"

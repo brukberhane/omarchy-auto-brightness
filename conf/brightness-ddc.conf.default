@@ -1,0 +1,11 @@
+# Brightness DDC configuration
+# Monitors are discovered at runtime via hyprctl (model/serial).
+# Keys below use cleaned model names (spaces → underscores). Examples only.
+
+DDCUTIL_FLAGS="--skip-ddc-checks"
+
+# Per-monitor display number fallbacks (CLEAN_MODEL=display_num)
+# HP_Z27u_G3=1
+
+# CALIB_HP_Z27u_G3="low_lux=3 low_pct=10 high_lux=150 high_pct=60"
+# OFFSET_HP_Z27u_G3=+10
