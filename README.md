@@ -43,7 +43,8 @@ Settings:
 
 | Setting | Effect |
 |---------|--------|
-| Status refresh | How often the bar polls status |
+| Status refresh | How often the bar polls while the panel is closed |
+| Panel live refresh | How often lux and brightness update while the panel is open |
 | Hide bar icon while ALS is off | Hides widget only; daemon still runs |
 
 ## Configuration

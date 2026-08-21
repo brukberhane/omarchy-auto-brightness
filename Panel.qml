@@ -24,20 +24,38 @@ Panel {
     return isNaN(n) ? 15 : Math.max(5, Math.min(120, n))
   }
 
+  function panelRefreshInterval() {
+    var value = root.settings ? root.settings.panelRefreshIntervalSec : undefined
+    var n = parseInt(value, 10)
+    return isNaN(n) ? 2 : Math.max(1, Math.min(10, n))
+  }
+
   Service {
     id: service
     settings: root.settings
   }
 
   Timer {
+    id: backgroundRefreshTimer
     interval: root.refreshInterval() * 1000
     repeat: true
-    running: true
+    running: !root.opened
+    onTriggered: service.refresh()
+  }
+
+  Timer {
+    id: panelRefreshTimer
+    interval: root.panelRefreshInterval() * 1000
+    repeat: true
+    running: root.opened
+    triggeredOnStart: true
     onTriggered: service.refresh()
   }
 
   onOpenedChanged: {
-    if (opened) service.refresh()
+    if (opened) {
+      service.refresh()
+    }
   }
 
   BarIconButton {
