@@ -176,7 +176,7 @@ override_for() {
 }
 
 stamp_manual_pause() {
-  local seconds="${MANUAL_OVERRIDE_SECONDS:-1800}"
+  local seconds="${MANUAL_OVERRIDE_SECONDS:-15}"
   echo $(($(date +%s) + seconds)) >"$MANUAL_STAMP"
 }
 
@@ -209,7 +209,7 @@ handle_omarchy_manual_drift() {
   [[ "$current" =~ ^[0-9]+$ ]] || return 1
   if diff_ge "$current" "$last_edp" "$BRIGHTNESS_CHANGE_THRESHOLD"; then
     stamp_manual_pause
-    log "manual drift ${current}% vs ALS eDP ${last_edp}% after re-apply — pause ${MANUAL_OVERRIDE_SECONDS:-1800}s"
+    log "manual drift ${current}% vs ALS eDP ${last_edp}% after re-apply — pause ${MANUAL_OVERRIDE_SECONDS:-15}s"
     return 0
   fi
 
