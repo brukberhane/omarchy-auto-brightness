@@ -73,7 +73,7 @@ Override any auto value explicitly in the config file.
 | `LUX_CHANGE_THRESHOLD` | `auto` | Min lux delta before re-applying |
 | `LUX_TO_BRIGHTNESS` | `auto` | Lux → % mapping curve |
 | `OVERRIDE_BUCKETS` | `auto` | Lux buckets for learned overrides |
-| `MANUAL_OVERRIDE_SECONDS` | `auto` | Pause after manual brightness keys |
+| `MANUAL_OVERRIDE_SECONDS` | `15` | Pause after manual brightness keys |
 | `POLL_SECONDS` | `5` | ALS poll interval |
 | `ENABLE_ON_BATTERY` | `true` | Run while discharging |
 | `BRIGHTNESS_BACKEND` | `omarchy` | `omarchy`, `custom`, or `auto` |

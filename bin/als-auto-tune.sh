@@ -107,12 +107,7 @@ als_default_curve() {
 }
 
 als_default_manual_pause() {
-  local panel="$1"
-  if [[ "$panel" == "high-range-dim" ]]; then
-    echo "300"
-  else
-    echo "15"
-  fi
+  echo "15"
 }
 
 # Apply auto values for keys set to "auto" or left empty in the environment.
