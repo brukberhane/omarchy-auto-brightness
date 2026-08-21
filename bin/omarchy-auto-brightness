@@ -97,7 +97,7 @@ install_hypr_bindings() {
   if [[ ! -f "$HYPR_MAIN" ]]; then
     fail "missing $HYPR_MAIN"
   fi
-  if grep -q --fixed-strings "$MARKER_BEGIN" "$HYPR_MAIN"; then
+  if grep -qF "$MARKER_BEGIN" "$HYPR_MAIN"; then
     return 0
   fi
   {
