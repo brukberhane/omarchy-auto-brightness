@@ -129,7 +129,7 @@ als_apply_auto_tune() {
     OVERRIDE_BUCKETS=$(als_default_buckets "$scale" "$panel")
   fi
   if [[ -z "${MANUAL_OVERRIDE_SECONDS:-}" || "${MANUAL_OVERRIDE_SECONDS,,}" == "auto" ]]; then
-    MANUAL_OVERRIDE_SECONDS=$(als_default_manual_pause "$panel")
+    MANUAL_OVERRIDE_SECONDS=$(als_default_manual_pause)
   fi
 
   export LUX_CHANGE_THRESHOLD LUX_TO_BRIGHTNESS OVERRIDE_BUCKETS MANUAL_OVERRIDE_SECONDS
@@ -154,7 +154,7 @@ als_tune_status_json() {
     --arg luxThreshold "$(als_default_lux_threshold "$scale")" \
     --arg buckets "$(als_default_buckets "$scale" "$panel")" \
     --arg curve "$(als_default_curve "$scale" "$panel")" \
-    --argjson manualPauseSeconds "$(als_default_manual_pause "$panel")" \
+    --argjson manualPauseSeconds "$(als_default_manual_pause)" \
     '{
       device: $device,
       scale: $scale,
