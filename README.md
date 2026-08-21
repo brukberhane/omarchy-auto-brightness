@@ -50,11 +50,31 @@ Settings:
 
 `~/.config/omarchy/auto-brightness/auto-brightness.conf`
 
+Most tuning keys default to `auto` and are resolved at runtime from sysfs:
+
+| Signal | Source | Effect |
+|--------|--------|--------|
+| Sensor scale | `in_illuminance_scale` next to `ALS_DEVICE` | Converts raw ALS → lux/units |
+| Sensor class | scale ≥ 0.01 → raw-units; else SI lux | Threshold + bucket sizing |
+| Panel class | internal `backlight/max_brightness` | Brightness curve shape |
+
+Inspect what the plugin chose:
+
+```sh
+omarchy-auto-brightness tune
+omarchy-auto-brightness tune --json
+```
+
+Override any auto value explicitly in the config file.
+
 | Key | Default | Purpose |
 |-----|---------|---------|
-| `MANUAL_OVERRIDE_SECONDS` | `15` | Pause after manual brightness keys |
+| `ALS_SCALE` | `auto` | Raw → lux multiplier; `auto` reads kernel scale |
+| `LUX_CHANGE_THRESHOLD` | `auto` | Min lux delta before re-applying |
+| `LUX_TO_BRIGHTNESS` | `auto` | Lux → % mapping curve |
+| `OVERRIDE_BUCKETS` | `auto` | Lux buckets for learned overrides |
+| `MANUAL_OVERRIDE_SECONDS` | `auto` | Pause after manual brightness keys |
 | `POLL_SECONDS` | `5` | ALS poll interval |
-| `LUX_TO_BRIGHTNESS` | curve | Lux → % mapping |
 | `ENABLE_ON_BATTERY` | `true` | Run while discharging |
 | `BRIGHTNESS_BACKEND` | `omarchy` | `omarchy`, `custom`, or `auto` |
 

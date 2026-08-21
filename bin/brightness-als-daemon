@@ -6,6 +6,8 @@
 set -uo pipefail
 
 SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/als-auto-tune.sh"
 CONFIG_DIR="${BRIGHTNESS_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/auto-brightness}"
 CONF="${BRIGHTNESS_ALS_CONF:-$CONFIG_DIR/auto-brightness.conf}"
 DISABLE_SENTINEL="${XDG_RUNTIME_DIR:-/tmp}/hypr_brightness_als_disabled"
@@ -32,21 +34,23 @@ load_conf() {
   [[ -f "$CONF" ]] || return 0
   # shellcheck disable=SC1090
   source "$CONF"
+  als_apply_auto_tune
 }
 
 read_lux_avg() {
-  local i raw sum=0 n=0
+  local i raw sum=0 n=0 scale
   [[ -r "$ALS_DEVICE" ]] || {
     echo "0"
     return 1
   }
+  scale=$(als_resolve_scale "$ALS_DEVICE" "${ALS_SCALE:-auto}")
   for ((i = 0; i < SAMPLE_COUNT; i++)); do
     raw=$(<"$ALS_DEVICE")
     sum=$((sum + raw))
     n=$((n + 1))
     sleep "$SAMPLE_INTERVAL"
   done
-  awk -v s="$sum" -v n="$n" -v scale="$ALS_SCALE" 'BEGIN { printf "%.3f", (s / n) * scale }'
+  awk -v s="$sum" -v n="$n" -v scale="$scale" 'BEGIN { printf "%.3f", (s / n) * scale }'
 }
 
 lux_to_percent() {
@@ -83,8 +87,13 @@ on_battery_discharging() {
   return 1
 }
 
+# 0 = no stamp / still paused. 1 = stamp just expired this iteration.
+# Skip drift detection once after pause so learned bucket override can land.
+resume_from_pause=0
+
 manual_override_active() {
   local until now
+  resume_from_pause=0
   [[ -f "$MANUAL_STAMP" ]] || return 1
   until=$(<"$MANUAL_STAMP")
   now=$(date +%s)
@@ -92,6 +101,7 @@ manual_override_active() {
     return 0
   fi
   rm -f "$MANUAL_STAMP"
+  resume_from_pause=1
   return 1
 }
 
@@ -280,7 +290,7 @@ while true; do
     continue
   fi
 
-  if [[ "$(resolved_backend)" == "omarchy" ]] && handle_omarchy_manual_drift; then
+  if ((resume_from_pause == 0)) && [[ "$(resolved_backend)" == "omarchy" ]] && handle_omarchy_manual_drift; then
     sleep "$POLL_SECONDS"
     continue
   fi
@@ -292,14 +302,20 @@ while true; do
   pct=$(lux_to_percent "$lux")
 
   should_apply=0
-  if [[ -z "$last_lux" || -z "$last_pct" ]]; then
+  if ((resume_from_pause == 1)); then
+    should_apply=1
+  elif [[ -z "$last_lux" || -z "$last_pct" ]]; then
     should_apply=1
   elif diff_ge "$lux" "$last_lux" "$LUX_CHANGE_THRESHOLD" && diff_ge "$pct" "$last_pct" "$BRIGHTNESS_CHANGE_THRESHOLD"; then
     should_apply=1
   fi
 
   if ((should_apply)); then
-    log "lux=$lux → ${pct}% (apply $(resolved_backend))"
+    if ((resume_from_pause == 1)); then
+      log "resume after manual pause: lux=$lux → ${pct}% (apply $(resolved_backend))"
+    else
+      log "lux=$lux → ${pct}% (apply $(resolved_backend))"
+    fi
     apply_brightness "$pct" "$lux"
     last_lux="$lux"
     last_pct="$pct"

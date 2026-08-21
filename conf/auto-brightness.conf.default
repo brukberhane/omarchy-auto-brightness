@@ -1,21 +1,23 @@
 # Ambient-light auto brightness (ALS)
+# ALS_SCALE=auto reads kernel in_illuminance_scale.
+# Keys below set to auto are tuned at runtime from sensor scale + panel backlight.
 
 ALS_DEVICE=/sys/bus/iio/devices/iio:device0/in_illuminance_raw
-ALS_SCALE=0.001
+ALS_SCALE=auto
 
 POLL_SECONDS=5
 SAMPLE_COUNT=10
 SAMPLE_INTERVAL=0.1
 
-LUX_CHANGE_THRESHOLD=0.5
+LUX_CHANGE_THRESHOLD=auto
 BRIGHTNESS_CHANGE_THRESHOLD=3
 
-LUX_TO_BRIGHTNESS="0:5 3:20 10:40 50:60 150:80 500:100"
+LUX_TO_BRIGHTNESS=auto
 
 ENABLE_ON_BATTERY=true
-MANUAL_OVERRIDE_SECONDS=15
+MANUAL_OVERRIDE_SECONDS=auto
 
-OVERRIDE_BUCKETS="0-3 3-10 10-50 50-150 150-500"
+OVERRIDE_BUCKETS=auto
 OVERRIDE_DB="$HOME/.config/omarchy/auto-brightness/auto-brightness-overrides.json"
 
 # omarchy | custom | auto

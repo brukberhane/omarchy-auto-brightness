@@ -118,12 +118,18 @@ uninstall_hypr_bindings() {
   ' "$HYPR_MAIN" >"${HYPR_MAIN}.tmp" && mv "${HYPR_MAIN}.tmp" "$HYPR_MAIN"
 }
 
+resolve_als_scale() {
+  # shellcheck disable=SC1091
+  source "$PLUGIN_DIR/bin/als-auto-tune.sh"
+  als_resolve_scale "${1:-/sys/bus/iio/devices/iio:device0/in_illuminance_raw}" "${2:-auto}"
+}
+
 read_lux() {
   local device scale raw
   # shellcheck disable=SC1090
   [[ -f "$CONFIG_DIR/auto-brightness.conf" ]] && source "$CONFIG_DIR/auto-brightness.conf"
   device="${ALS_DEVICE:-/sys/bus/iio/devices/iio:device0/in_illuminance_raw}"
-  scale="${ALS_SCALE:-0.001}"
+  scale=$(resolve_als_scale "$device" "${ALS_SCALE:-auto}")
   [[ -r "$device" ]] || return 1
   raw=$(<"$device")
   awk -v r="$raw" -v s="$scale" 'BEGIN { printf "%.3f", r * s }'
@@ -227,12 +233,36 @@ cmd_restart() {
   esac
 }
 
+cmd_tune() {
+  local json=0
+  [[ "${1:-}" == "--json" ]] && json=1
+  ensure_config
+  # shellcheck disable=SC1090
+  source "$CONFIG_DIR/auto-brightness.conf"
+  # shellcheck disable=SC1091
+  source "$PLUGIN_DIR/bin/als-auto-tune.sh"
+  als_apply_auto_tune
+  if ((json)); then
+    als_tune_status_json "${ALS_DEVICE:-/sys/bus/iio/devices/iio:device0/in_illuminance_raw}" "${ALS_SCALE:-auto}"
+    return 0
+  fi
+  echo "device: ${ALS_DEVICE:-/sys/bus/iio/devices/iio:device0/in_illuminance_raw}"
+  echo "scale: $(als_resolve_scale "${ALS_DEVICE:-/sys/bus/iio/devices/iio:device0/in_illuminance_raw}" "${ALS_SCALE:-auto}")"
+  echo "sensor class: $(als_sensor_class "$(als_resolve_scale "${ALS_DEVICE:-/sys/bus/iio/devices/iio:device0/in_illuminance_raw}" "${ALS_SCALE:-auto}")")"
+  echo "panel class: $(als_panel_class "$(als_resolve_scale "${ALS_DEVICE:-/sys/bus/iio/devices/iio:device0/in_illuminance_raw}" "${ALS_SCALE:-auto}")" "$(als_internal_backlight_max)")"
+  echo "backlight max: $(als_internal_backlight_max)"
+  echo "lux threshold: $LUX_CHANGE_THRESHOLD"
+  echo "manual pause: ${MANUAL_OVERRIDE_SECONDS}s"
+  echo "buckets: $OVERRIDE_BUCKETS"
+  echo "curve: $LUX_TO_BRIGHTNESS"
+}
+
 cmd_status() {
   local json=0
   [[ "${1:-}" == "--json" ]] && json=1
   ensure_config
 
-  local enabled lux target_pct internal_pct pause als_active ddc_active
+  local enabled lux target_pct internal_pct pause als_active ddc_active curve
   enabled=true
   [[ -f "$DISABLE_SENTINEL" ]] && enabled=false
   lux=$(read_lux 2>/dev/null || echo "")
@@ -247,7 +277,11 @@ cmd_status() {
   if [[ -n "$lux" && -f "$CONFIG_DIR/auto-brightness.conf" ]]; then
     # shellcheck disable=SC1090
     source "$CONFIG_DIR/auto-brightness.conf"
-    target_pct=$(awk -v lux="$lux" -v curve="${LUX_TO_BRIGHTNESS:-0:5 3:20 10:40 50:60 150:80 500:100}" 'BEGIN {
+    # shellcheck disable=SC1091
+    source "$PLUGIN_DIR/bin/als-auto-tune.sh"
+    als_apply_auto_tune
+    curve="$LUX_TO_BRIGHTNESS"
+    target_pct=$(awk -v lux="$lux" -v curve="$curve" 'BEGIN {
       n = split(curve, pts, /[[:space:]]+/)
       if (n < 1) { print 50; exit }
       for (i = 1; i <= n; i++) { split(pts[i], kv, ":"); x[i]=kv[1]+0; y[i]=kv[2]+0 }
@@ -307,6 +341,7 @@ Commands:
   install [--als-only]       Set up config, systemd units, and keybinds
   uninstall [--purge] [--remove-plugin]
   status [--json]
+  tune [--json]              Show auto-detected ALS tuning
   toggle                     Enable/disable ALS auto brightness
   restart [als|ddc|all]
 EOF
@@ -319,6 +354,7 @@ main() {
   install) cmd_install "$@" ;;
   uninstall) cmd_uninstall "$@" ;;
   status) cmd_status "$@" ;;
+  tune) cmd_tune "$@" ;;
   toggle) cmd_toggle ;;
   restart) cmd_restart "${1:-all}" ;;
   "" | -h | --help) usage ;;

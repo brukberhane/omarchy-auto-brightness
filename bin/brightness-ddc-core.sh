@@ -16,9 +16,9 @@ BRIGHTNESS_ALS_CONF="${BRIGHTNESS_ALS_CONF:-$BRIGHTNESS_CONFIG_DIR/auto-brightne
 BRIGHTNESS_ALS_OVERRIDE_DB="${BRIGHTNESS_ALS_OVERRIDE_DB:-$BRIGHTNESS_CONFIG_DIR/auto-brightness-overrides.json}"
 BRIGHTNESS_ALS_MANUAL_STAMP="${XDG_RUNTIME_DIR:-/tmp}/hypr_brightness_als_manual_until"
 BRIGHTNESS_ALS_DEVICE_DEFAULT="/sys/bus/iio/devices/iio:device0/in_illuminance_raw"
-BRIGHTNESS_ALS_SCALE_DEFAULT="0.001"
-BRIGHTNESS_ALS_BUCKETS_DEFAULT="0-3 3-10 10-50 50-150 150-500"
-BRIGHTNESS_ALS_MANUAL_SECONDS_DEFAULT=1800
+BRIGHTNESS_ALS_SCALE_DEFAULT="auto"
+BRIGHTNESS_ALS_BUCKETS_DEFAULT="auto"
+BRIGHTNESS_ALS_MANUAL_SECONDS_DEFAULT="auto"
 
 BRIGHTNESS_DDC_FLAGS=(--skip-ddc-checks)
 declare -A BRIGHTNESS_DDC_DISPLAY_FALLBACKS=()
@@ -189,22 +189,36 @@ brightness_ddc_handle_internal_absolute() {
   omarchy-brightness-display "${pct}%"
 }
 
+brightness_ddc_resolve_als_scale() {
+  # shellcheck disable=SC1091
+  source "${BRIGHTNESS_DDC_SCRIPT_DIR}/als-auto-tune.sh"
+  als_resolve_scale "${1:-}" "${2:-auto}"
+}
+
+brightness_ddc_load_als_conf() {
+  if [[ -f "$BRIGHTNESS_ALS_CONF" ]]; then
+    # shellcheck disable=SC1090
+    source "$BRIGHTNESS_ALS_CONF" 2>/dev/null || true
+    # shellcheck disable=SC1091
+    source "${BRIGHTNESS_DDC_SCRIPT_DIR}/als-auto-tune.sh"
+    als_apply_auto_tune
+  fi
+}
+
 brightness_ddc_read_lux() {
   local device scale raw
   device="$BRIGHTNESS_ALS_DEVICE_DEFAULT"
   scale="$BRIGHTNESS_ALS_SCALE_DEFAULT"
 
-  if [[ -f "$BRIGHTNESS_ALS_CONF" ]]; then
-    # shellcheck disable=SC1090
-    source "$BRIGHTNESS_ALS_CONF" 2>/dev/null || true
-    [[ -n "${ALS_DEVICE:-}" ]] && device="$ALS_DEVICE"
-    [[ -n "${ALS_SCALE:-}" ]] && scale="$ALS_SCALE"
-  fi
+  brightness_ddc_load_als_conf
+  [[ -n "${ALS_DEVICE:-}" ]] && device="$ALS_DEVICE"
+  [[ -n "${ALS_SCALE:-}" ]] && scale="$ALS_SCALE"
 
   [[ -r "$device" ]] || {
     echo "0"
     return 1
   }
+  scale=$(brightness_ddc_resolve_als_scale "$device" "$scale")
   raw=$(<"$device")
   awk -v r="$raw" -v s="$scale" 'BEGIN { printf "%.3f", r * s }'
 }
@@ -214,11 +228,8 @@ brightness_ddc_lux_bucket() {
   local buckets="${OVERRIDE_BUCKETS:-$BRIGHTNESS_ALS_BUCKETS_DEFAULT}"
   local range lo hi
 
-  if [[ -f "$BRIGHTNESS_ALS_CONF" ]]; then
-    # shellcheck disable=SC1090
-    source "$BRIGHTNESS_ALS_CONF" 2>/dev/null || true
-    [[ -n "${OVERRIDE_BUCKETS:-}" ]] && buckets="$OVERRIDE_BUCKETS"
-  fi
+  brightness_ddc_load_als_conf
+  [[ -n "${OVERRIDE_BUCKETS:-}" ]] && buckets="$OVERRIDE_BUCKETS"
 
   for range in $buckets; do
     lo="${range%-*}"
@@ -237,11 +248,8 @@ brightness_ddc_lux_bucket() {
 
 brightness_ddc_mark_manual_override() {
   local seconds="${MANUAL_OVERRIDE_SECONDS:-$BRIGHTNESS_ALS_MANUAL_SECONDS_DEFAULT}"
-  if [[ -f "$BRIGHTNESS_ALS_CONF" ]]; then
-    # shellcheck disable=SC1090
-    source "$BRIGHTNESS_ALS_CONF" 2>/dev/null || true
-    [[ -n "${MANUAL_OVERRIDE_SECONDS:-}" ]] && seconds="$MANUAL_OVERRIDE_SECONDS"
-  fi
+  brightness_ddc_load_als_conf
+  [[ -n "${MANUAL_OVERRIDE_SECONDS:-}" ]] && seconds="$MANUAL_OVERRIDE_SECONDS"
   local until
   until=$(($(date +%s) + seconds))
   echo "$until" >"$BRIGHTNESS_ALS_MANUAL_STAMP"
