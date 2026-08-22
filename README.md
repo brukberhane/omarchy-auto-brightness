@@ -13,8 +13,8 @@ The ALS daemon runs as a **systemd user service** — independent of the bar wid
 
 ## Install
 
-```sh
-omarchy plugin enable io.github.brukb.auto-brightness --section right
+```bash
+omarchy plugin install https://github.com/brukberhane/omarchy-auto-brightness --enable
 ```
 
 On first load the plugin bootstraps:
